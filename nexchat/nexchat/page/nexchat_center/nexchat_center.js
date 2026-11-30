@@ -177,6 +177,9 @@ class NexChatCenter {
 			if (this.active && d.conversation === this.active.name) {
 				this.load_messages(this.active.name);
 				if (d.direction === "Incoming") this.mark_read(this.active.name);
+				if (d.source_doctype === "Web Conversation" && this.active.source_doctype === d.source_doctype) {
+					this.load_customer(this.active);
+				}
 			}
 		});
 		frappe.realtime.on("nexchat_lock", () => this.load_conversations());
@@ -277,6 +280,7 @@ class NexChatCenter {
 
 	open(c) {
 		this.active = c;
+		this.$cust.empty();
 		this.render_list();
 		this.render_thread(c);
 		this.load_messages(c.name);
@@ -393,7 +397,7 @@ class NexChatCenter {
 
 	load_customer(c) {
 		frappe.call({ method: "nexchat.api.customer_summary", args: { conversation: c.name, source_doctype: c.source_doctype }, callback: (r) => {
-			if (!this.active || this.active.name !== c.name) return;
+			if (!this.active || this.active.name !== c.name || this.active.source_doctype !== c.source_doctype) return;
 			this.render_customer(r.message || {});
 		}});
 	}
@@ -401,14 +405,20 @@ class NexChatCenter {
 	render_customer(s) {
 		const esc = frappe.utils.escape_html;
 		const fmt = (v) => v == null ? "—" : format_currency(v, frappe.defaults.get_default("currency"));
+		const is_website = this.active.source_doctype === "Web Conversation";
+		const visitor_details = is_website ? `
+			<div class="nxc-sub">${__("Email")}: ${esc(s.email || "—")}</div>
+			<div class="nxc-sub">${__("Phone")}: ${esc(s.phone || "—")}</div>
+		` : "";
 		if (!s.customer) {
 			this.$cust.html(`
 				<div style="text-align:center;padding-top:10px">
 					<div style="font-size:13px;font-weight:600">${esc(s.display_name || s.resolved_number || "")}</div>
+					${visitor_details}
 					<div class="nxc-sub">${s.lead ? __("Lead: {0}", [esc(s.lead)]) : __("Not linked to a customer")}</div>
 				</div>
 				<button class="btn btn-default btn-xs nxc-link">${__("Link")}</button>
-				<button class="btn btn-default btn-xs nxc-lead">${__("Create Lead")}</button>
+				<button class="btn btn-default btn-xs nxc-lead">${is_website && s.lead ? __("Open Lead") : __("Create Lead")}</button>
 			`);
 			this.$cust.find(".nxc-link").on("click", () => this.open_link_dialog(s));
 			this.$cust.find(".nxc-lead").on("click", () => this.create_lead(s));
@@ -417,6 +427,7 @@ class NexChatCenter {
 		this.$cust.html(`
 			<div style="text-align:center;padding-bottom:9px;border-bottom:1px solid var(--border-color)">
 				<div style="font-size:13px;font-weight:600">${esc(s.customer_name || s.customer)}</div>
+				${visitor_details}
 				<a class="nxc-open" style="font-size:11px;cursor:pointer">${__("Open customer")} ↗</a>
 			</div>
 			<h6>${__("Outstanding balance")}</h6>
@@ -541,9 +552,42 @@ class NexChatCenter {
 		});
 	}
 
+	create_web_lead(s, conversation) {
+		if (s.lead) {
+			frappe.set_route("Form", "Lead", s.lead);
+			return;
+		}
+		const dialog = new frappe.ui.Dialog({
+			title: __("Create Lead"),
+			fields: [
+				{ fieldname: "lead_name", label: __("Name"), fieldtype: "Data", reqd: 1, default: s.display_name || "" },
+				{ fieldname: "email", label: __("Email"), fieldtype: "Data", options: "Email", default: s.email || "" },
+				{ fieldname: "phone", label: __("Phone"), fieldtype: "Data", options: "Phone", default: s.phone || "" },
+			],
+			primary_action_label: __("Create Lead"),
+			primary_action: (values) => {
+				frappe.call({
+					method: "nexchat.crm.create_web_lead",
+					args: { conversation, ...values },
+					btn: dialog.get_primary_btn(),
+					callback: (r) => {
+						if (!r.message) return;
+						dialog.hide();
+						frappe.set_route("Form", "Lead", r.message);
+					},
+				});
+			},
+		});
+		dialog.show();
+	}
+
 	create_lead(s) {
 		if (!this.active) return;
 		const conv = this.active.name;
+		if (this.active.source_doctype === "Web Conversation") {
+			this.create_web_lead(s, conv);
+			return;
+		}
 		const display = s.display_name || s.resolved_number || "";
 		const phone = s.resolved_number || "";
 		frappe.new_doc("Lead").then(() => {

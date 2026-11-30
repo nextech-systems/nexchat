@@ -494,7 +494,11 @@ def customer_summary(conversation, source_doctype="WA Conversation"):
 	if not frappe.has_permission(source_doctype, "read"):
 		frappe.throw("Not permitted", frappe.PermissionError)
 	conv = staff_doc(source_doctype, conversation, "read")
+	visitor_details = {}
+	if source_doctype == "Web Conversation":
+		visitor_details = {"email": conv.email, "phone": conv.phone}
 	out = {
+		**visitor_details,
 		"customer": conv.customer,
 		"contact": conv.contact,
 		"lead": conv.lead,
@@ -504,7 +508,7 @@ def customer_summary(conversation, source_doctype="WA Conversation"):
 	if not conv.customer:
 		return out
 	if not frappe.has_permission("Customer", "read", doc=frappe.get_doc("Customer", conv.customer)):
-		return {"display_name": conv.display_name}
+		return {"display_name": conv.display_name, **visitor_details}
 
 	cust = frappe.get_cached_doc("Customer", conv.customer)
 	out["customer_name"] = cust.customer_name
