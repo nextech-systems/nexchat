@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   tests:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
     name: Server
@@ -26,15 +26,15 @@ jobs:
         ports:
           - 3306:3306
         options: --health-cmd="mysqladmin ping" --health-interval=5s --health-timeout=2s --health-retries=3
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: --health-cmd="redis-cli ping" --health-interval=5s --health-timeout=2s --health-retries=3
 
     steps:
       - name: Clone
         uses: actions/checkout@v2
-
-      - name: Find tests
-        run: |
-          echo "Finding tests"
-          grep -rn "def test" > /dev/null
 
       - name: Setup Python
         uses: actions/setup-python@v2
@@ -70,21 +70,45 @@ jobs:
 
       - name: Setup
         run: |
-          pip install frappe-bench
-          bench init --skip-redis-config-generation --skip-assets --python "$(which python)" ~/frappe-bench
+          pip install frappe-bench==5.31.0
+          bench init --frappe-branch v14.101.1 --skip-redis-config-generation --skip-assets --python "$(which python)" ~/frappe-bench
           mysql --host 127.0.0.1 --port 3306 -u root -proot -e "SET GLOBAL character_set_server = 'utf8mb4'"
           mysql --host 127.0.0.1 --port 3306 -u root -proot -e "SET GLOBAL collation_server = 'utf8mb4_unicode_ci'"
 
       - name: Install
         working-directory: /home/runner/frappe-bench
         run: |
-          bench get-app nexchat $GITHUB_WORKSPACE
+          bench set-config -g redis_cache redis://127.0.0.1:6379
+          bench set-config -g redis_queue redis://127.0.0.1:6379
+          bench set-config -g redis_socketio redis://127.0.0.1:6379
+          bench get-app --branch v14.92.14 --skip-assets https://github.com/frappe/erpnext.git
+          bench get-app --skip-assets nexchat "$GITHUB_WORKSPACE"
           bench setup requirements --dev
           bench new-site --db-root-password root --admin-password admin test_site
+          bench --site test_site install-app erpnext
           bench --site test_site install-app nexchat
+          bench --site test_site migrate
           bench build
         env:
           CI: 'Yes'
+
+      - name: Verify native Email Digest integration
+        working-directory: /home/runner/frappe-bench/sites
+        run: |
+          ../env/bin/python - <<'PY'
+          import frappe
+          from frappe.model.base_document import get_controller
+
+          frappe.init(site="test_site")
+          frappe.connect()
+          try:
+              from nexchat.email_digest import NexChatEmailDigest
+
+              assert get_controller("Email Digest") is NexChatEmailDigest
+              assert frappe.get_meta("Email Digest").has_field("custom_include_nexchat")
+          finally:
+              frappe.destroy()
+          PY
 
       - name: Run Tests
         working-directory: /home/runner/frappe-bench

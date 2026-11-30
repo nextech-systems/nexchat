@@ -232,3 +232,32 @@ def create_lead(conversation, lead_name=None):
 	lead.insert()
 	conv.db_set({"lead": lead.name}, update_modified=False)
 	return lead.name
+
+
+@frappe.whitelist(methods=["POST"])
+def create_web_lead(conversation, lead_name, email=None, phone=None):
+	"""Save an ERPNext Lead and link its name to this website conversation."""
+	from nexchat.web_security import staff_doc
+	from nexchat.website import _lock_conversation
+
+	staff_doc("Web Conversation", conversation, "write")
+	conv = _lock_conversation(conversation)
+	if conv.lead:
+		frappe.get_doc("Lead", conv.lead).check_permission("read")
+		return conv.lead
+
+	lead_name = lead_name.strip()
+	if not lead_name:
+		frappe.throw("Enter a name for the Lead.")
+
+	lead = frappe.get_doc({
+		"doctype": "Lead",
+		"lead_name": lead_name,
+		"email_id": email,
+		"mobile_no": phone,
+	})
+	lead.insert()
+	lead.check_permission("read")
+	conv.db_set("lead", lead.name, update_modified=False)
+	_sync_queue("Web Conversation", conv.name)
+	return lead.name

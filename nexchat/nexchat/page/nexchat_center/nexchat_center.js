@@ -4,7 +4,7 @@
 frappe.pages["nexchat-center"].on_page_load = function (wrapper) {
 	const page = frappe.ui.make_app_page({
 		parent: wrapper,
-		title: __("NexChat Center"),
+		title: __("NexChat"),
 		single_column: true,
 	});
 	new NexChatCenter(page);
@@ -16,13 +16,19 @@ class NexChatCenter {
 		this.conversations = [];
 		this.active = null;
 		this.tab = "mine";
+		this.view = "inbox";
 		this.availability = "Available";
 		this.sending = false;
 		this.search = "";
+		this.awaiting_only = false;
 		this.make();
 		this.bind_realtime();
 		this.refresh_all();
-		this.poll = setInterval(() => this.refresh_all(true), 45000);
+		this.poll = setInterval(() => {
+			if (!this.is_visible()) return;
+			this.refresh_all(true);
+			if (this.view === "requests" && this.board) this.board.refresh();
+		}, 45000);
 		this.hb = setInterval(() => this.heartbeat(), 60000);
 		this.heartbeat();
 	}
@@ -40,7 +46,10 @@ class NexChatCenter {
 				.nxc-tab { flex:1; text-align:center; padding:8px 0; cursor:pointer; color:var(--text-muted); }
 				.nxc-tab.active { font-weight:600; color:var(--text-color); border-bottom:2px solid var(--primary); }
 				.nxc-search { padding:8px; border-bottom:1px solid var(--border-color); }
-				.nxc-search input { width:100%; }
+				.nxc-search input.form-control { width:100%; }
+				.nxc-awaiting-filter { display:flex;gap:6px;align-items:center;font-size:11px;margin:8px 0 0;font-weight:400; }
+				.nxc-list-summary { font-size:10px;color:var(--text-muted);margin-top:5px; }
+				.nxc-awaiting { display:inline-block;font-size:10px;border:1px solid var(--orange,#d97706);border-radius:5px;padding:1px 5px;margin-top:5px;color:var(--text-color); }
 				.nxc-list { overflow-y:auto; flex:1; }
 				.nxc-conv { padding:9px 11px; border-bottom:1px solid var(--border-color); cursor:pointer; }
 				.nxc-conv:hover { background:var(--bg-color); }
@@ -71,6 +80,10 @@ class NexChatCenter {
 				.nxc-cust .btn { width:100%; margin-top:6px; font-size:12px; }
 			</style>
 			<div class="nxc-bar">
+				<div class="btn-group nxc-views">
+					<button class="btn btn-xs btn-primary nxc-view" data-view="inbox">${__("Inbox")}</button>
+					<button class="btn btn-xs btn-default nxc-view" data-view="requests">&#9742; ${__("Requests")} <span class="nxc-c-req"></span></button>
+				</div>
 				<span class="nxc-avail"><select class="form-control">
 					<option>Available</option><option>Away</option><option>Off</option>
 				</select></span>
@@ -87,16 +100,23 @@ class NexChatCenter {
 						<div class="nxc-tab" data-tab="unassigned">Unassigned</div>
 						<div class="nxc-tab" data-tab="all">All</div>
 					</div>
-					<div class="nxc-search"><input class="form-control" placeholder="${__("Search")}"></div>
+					<div class="nxc-search"><input class="form-control" placeholder="${__("Search")}">
+						<label class="nxc-awaiting-filter"><input type="checkbox" class="nxc-awaiting-only"> ${__("Awaiting replies only")}</label>
+						<div class="nxc-list-summary"></div>
+					</div>
 					<div class="nxc-list"></div>
 				</div>
 				<div class="nxc-col nxc-thread"><div class="nxc-empty">${__("Select a conversation")}</div></div>
 				<div class="nxc-col nxc-cust"><div class="nxc-empty">${__("No customer")}</div></div>
 			</div>
+			<div class="nxc-requests" style="display:none"></div>
 		`);
 		this.$list = this.page.main.find(".nxc-list");
 		this.$thread = this.page.main.find(".nxc-thread");
 		this.$cust = this.page.main.find(".nxc-cust");
+		this.$grid = this.page.main.find(".nxc-grid");
+		this.$req = this.page.main.find(".nxc-requests");
+		this.page.main.find(".nxc-view").on("click", (e) => this.set_view(e.currentTarget.dataset.view));
 
 		this.page.main.find(`.nxc-tab[data-tab="${this.tab}"]`).addClass("active");
 		this.page.main.find(".nxc-tab").on("click", (e) => {
@@ -112,12 +132,34 @@ class NexChatCenter {
 				callback: () => this.refresh_all(true),
 			});
 		});
+		this.page.main.find(".nxc-awaiting-only").on("change", (e) => {
+			this.awaiting_only = e.currentTarget.checked;
+			this.render_list();
+		});
 		let t = null;
-		this.page.main.find(".nxc-search input").on("input", (e) => {
+		this.page.main.find(".nxc-search input.form-control").on("input", (e) => {
 			clearTimeout(t);
 			this.search = e.target.value;
 			t = setTimeout(() => this.load_conversations(), 300);
 		});
+	}
+
+	set_view(view) {
+		this.view = view;
+		this.page.main.find(".nxc-view").removeClass("btn-primary").addClass("btn-default");
+		this.page.main.find(`.nxc-view[data-view="${view}"]`).removeClass("btn-default").addClass("btn-primary");
+		this.$grid.toggle(view === "inbox");
+		this.page.main.find(".nxc-counts").toggle(view === "inbox");
+		this.$req.toggle(view === "requests");
+		if (view !== "requests") return;
+		if (this.board) { this.board.refresh(); return; }
+		frappe.require("/assets/nexchat/js/nexchat_requests_board.js", () => {
+			this.board = new NexChatSalesRequestHub(this.$req);
+		});
+	}
+
+	is_visible() {
+		return frappe.get_route()[0] === "nexchat-center" && !document.hidden;
 	}
 
 	heartbeat() {
@@ -135,6 +177,9 @@ class NexChatCenter {
 			if (this.active && d.conversation === this.active.name) {
 				this.load_messages(this.active.name);
 				if (d.direction === "Incoming") this.mark_read(this.active.name);
+				if (d.source_doctype === "Web Conversation" && this.active.source_doctype === d.source_doctype) {
+					this.load_customer(this.active);
+				}
 			}
 		});
 		frappe.realtime.on("nexchat_lock", () => this.load_conversations());
@@ -144,6 +189,13 @@ class NexChatCenter {
 
 	refresh_all(silent) {
 		this.load_conversations();
+		frappe.call({
+			method: "nexchat.nexchat.doctype.sales_request.sales_request.get_sales_request_summary",
+			callback: (r) => {
+				const n = (r.message && r.message.new) || 0;
+				this.page.main.find(".nxc-c-req").text(n ? `(${n})` : "");
+			},
+		});
 		frappe.call({ method: "nexchat.api.workload_counts", callback: (r) => {
 			if (!r.message) return;
 			this.page.main.find(".nxc-c-mine").text(r.message.mine);
@@ -153,33 +205,73 @@ class NexChatCenter {
 	}
 
 	load_conversations() {
+		const request = this.list_request = (this.list_request || 0) + 1;
 		frappe.call({
 			method: "nexchat.api.get_conversations",
 			args: { search: this.search || null, tab: this.tab },
-			callback: (r) => { this.conversations = r.message || []; this.render_list(); },
+			callback: (r) => {
+				if (request !== this.list_request) return;
+				this.conversations = r.message || [];
+				if (this.active) {
+					const fresh = this.conversations.find((c) => c.name === this.active.name && c.source_doctype === this.active.source_doctype);
+					if (fresh) {
+						const ownership_changed = fresh.assigned_agent !== this.active.assigned_agent || fresh.status !== this.active.status;
+						this.active = fresh;
+						if (ownership_changed) this.refresh_thread(fresh);
+						else this.$thread.find(".nxc-response-status").text(this.is_waiting(fresh) ? __("Awaiting reply") : "");
+					}
+				}
+				this.render_list();
+			},
 		});
+	}
+
+	is_waiting(c) {
+		// Acknowledgements do not update last_outgoing_at; the API already
+		// distinguishes those from actual human/AI answers. Reading is separate.
+		return c.status === "Open" && (c.waiting === true || c.waiting === 1);
+	}
+
+	refresh_thread(c) {
+		this.thread_drafts = this.thread_drafts || Object.create(null);
+		const key = c.source_doctype + "\n" + c.name;
+		if (this.$input) this.thread_drafts[key] = this.$input.val() || "";
+		this.render_thread(c);
+		if (this.$input) this.$input.val(this.thread_drafts[key] || "");
+		this.load_messages(c.name);
 	}
 
 	render_list() {
 		const esc = frappe.utils.escape_html;
 		this.$list.empty();
-		if (!this.conversations.length) {
+		const visible = this.conversations.filter((c) => !this.awaiting_only || this.is_waiting(c));
+		const waiting = this.conversations.filter((c) => this.is_waiting(c)).length;
+		this.page.main.find(".nxc-list-summary").text(`${waiting} ${__("awaiting reply")} · ${this.conversations.length} ${__("loaded in this tab")}`);
+		if (!visible.length) {
 			this.$list.html(`<div class="nxc-conv text-muted">${__("Nothing here")}</div>`);
 			return;
 		}
-		const multi = new Set(this.conversations.map((x) => x.session_label).filter(Boolean)).size > 1;
-		this.conversations.forEach((c) => {
-			const cls = (this.active && this.active.name === c.name) ? "active" : (c.sticky_mine ? "sticky" : "");
+		const multi = new Set(visible.map((x) => x.session_label).filter(Boolean)).size > 1;
+		visible.forEach((c) => {
+			const cls = (this.active && this.active.name === c.name && this.active.source_doctype === c.source_doctype) ? "active" : (c.sticky_mine ? "sticky" : "");
 			const name = esc(c.display_name || c.name);
 			const sub = c.customer ? esc(c.customer) : (c.lead ? __("Lead") : (c.sticky_mine ? __("Returning - yours") : __("Unlinked")));
-			const chip = multi && c.session_label ? ` <span class="nxc-chip">${esc(c.session_label)}</span>` : "";
-			const badge = c.unread_count ? `<span class="nxc-badge">${c.unread_count}</span>` : "";
-			const clock = (c.waiting && c.sla_state === "Escalated") ? `<span class="nxc-clock">overdue</span>`
-				: (c.waiting && c.sla_state === "Reminded") ? `<span class="nxc-clock">waiting</span>` : "";
+			const CHANNEL_COLORS = {
+				Website: "var(--blue-100,#d8e6fd)",
+				Email: "var(--orange-100,#fde3ce)",
+				WhatsApp: "var(--green-100,#d4f5dd)",
+			};
+			const channel_color = CHANNEL_COLORS[c.channel] || "var(--bg-color)";
+			const channel_chip = ` <span class="nxc-chip" style="background:${channel_color}">${esc(c.channel || "")}</span>`;
+			const chip = (multi && c.session_label ? ` <span class="nxc-chip">${esc(c.session_label)}</span>` : "") + channel_chip;
+			const badge = c.unread_count ? `<span class="nxc-badge" title="${__("Unread messages")}">${esc(String(c.unread_count))}</span>` : "";
+			const clock = (this.is_waiting(c) && c.sla_state === "Escalated") ? `<span class="nxc-clock">overdue</span>`
+				: (this.is_waiting(c) && c.sla_state === "Reminded") ? `<span class="nxc-clock">waiting</span>` : "";
 			const $r = $(`<div class="nxc-conv ${cls}">
-				<div class="nxc-conv-top"><span class="nxc-conv-name">${name}</span>${badge||clock}</div>
+				<div class="nxc-conv-top"><span class="nxc-conv-name">${name}</span>${badge}</div>
 				<div class="nxc-sub">${sub}${chip}</div>
 				<div class="nxc-prev">${esc(c.last_message_preview || "")}</div>
+				${this.is_waiting(c) ? `<div><span class="nxc-awaiting">${__("Awaiting reply")}</span> ${clock}</div>` : ""}
 			</div>`);
 			$r.on("click", () => this.open(c));
 			this.$list.append($r);
@@ -188,6 +280,7 @@ class NexChatCenter {
 
 	open(c) {
 		this.active = c;
+		this.$cust.empty();
 		this.render_list();
 		this.render_thread(c);
 		this.load_messages(c.name);
@@ -199,7 +292,12 @@ class NexChatCenter {
 		const esc = frappe.utils.escape_html;
 		const me = frappe.session.user;
 		let banner = "", composer = true;
-		if (c.assigned_agent && c.assigned_agent !== me) {
+		if (c.status !== "Open") {
+			banner = `<div class="nxc-banner">${__("Chat ended")}</div>`;
+			composer = false;
+		} else if (!c.assigned_agent) {
+			banner = `<div class="nxc-banner">${__("Unassigned")} <button class="btn btn-xs btn-primary nxc-claim" style="margin-left:6px">${__("Assign to me")}</button></div>`;
+		} else if (c.assigned_agent && c.assigned_agent !== me) {
 			banner = `<div class="nxc-banner">${__("Claimed by")} ${esc(c.assigned_agent_name || c.assigned_agent)} — ${__("read only")} <button class="btn btn-xs nxc-takeover" style="margin-left:6px">${__("Take over")}</button></div>`;
 			composer = false;
 		} else if (c.assigned_agent === me) {
@@ -209,6 +307,7 @@ class NexChatCenter {
 			<div class="nxc-head">
 				<div style="flex:1;min-width:0">
 					<div class="nxc-head-name">${esc(c.display_name || c.name)}</div>
+					<span class="nxc-response-status nxc-clock">${this.is_waiting(c) ? __("Awaiting reply") : ""}</span>
 					<div class="nxc-head-sub">${esc(c.resolved_number || c.name)}${c.session_label ? " · " + esc(c.session_label) : ""}</div>
 				</div>
 			</div>
@@ -217,22 +316,38 @@ class NexChatCenter {
 			${composer ? `<div class="nxc-compose"><textarea class="form-control" placeholder="${__("Type a reply")}" maxlength="4096"></textarea><button class="btn btn-primary btn-sm nxc-send">${__("Send")}</button></div>` : ""}
 		`);
 		this.$msgs = this.$thread.find(".nxc-msgs");
+		this.$input = null;
 		if (composer) {
 			this.$input = this.$thread.find("textarea");
 			this.$thread.find(".nxc-send").on("click", () => this.send());
 			this.$input.on("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); this.send(); }});
 		}
-		this.$thread.find(".nxc-release").on("click", () => this.lock_action("release", c.name));
-		this.$thread.find(".nxc-takeover").on("click", () => this.lock_action("take_over", c.name));
+		this.$thread.find(".nxc-claim").on("click", () => this.lock_action("claim", c.name, c.source_doctype));
+		this.$thread.find(".nxc-release").on("click", () => this.lock_action("release", c.name, c.source_doctype));
+		this.$thread.find(".nxc-takeover").on("click", () => this.lock_action("take_over", c.name, c.source_doctype));
 	}
 
-	lock_action(action, name) {
-		frappe.call({ method: `nexchat.locks.${action}`, args: { conversation: name }, callback: () => this.load_conversations() });
+	lock_action(action, name, source_doctype) {
+		const channel = source_doctype || "WA Conversation";
+		frappe.call({
+			method: `nexchat.locks.${action}`,
+			args: { conversation: name, doctype: channel },
+			callback: (r) => {
+				if (r.message && r.message.requires_details) {
+					frappe.msgprint(__("Contact details requested. Waiting for the visitor to provide name, email and phone before takeover."));
+				} else if (this.active && this.active.name === name && this.active.source_doctype === channel) {
+					this.active = Object.assign({}, this.active, { assigned_agent: action === "release" ? null : frappe.session.user });
+					this.refresh_thread(this.active);
+				}
+				this.load_conversations();
+			},
+		});
 	}
 
 	load_messages(name) {
-		frappe.call({ method: "nexchat.api.get_messages", args: { conversation: name, limit: 50 }, callback: (r) => {
-			if (!this.active || this.active.name !== name || !this.$msgs) return;
+		const source_doctype = (this.active && this.active.name === name) ? this.active.source_doctype : "WA Conversation";
+		frappe.call({ method: "nexchat.api.get_messages", args: { conversation: name, source_doctype, limit: 50 }, callback: (r) => {
+			if (!this.active || this.active.name !== name || this.active.source_doctype !== source_doctype || !this.$msgs) return;
 			const esc = frappe.utils.escape_html;
 			this.$msgs.empty();
 			(r.message || []).forEach((m) => {
@@ -240,33 +355,49 @@ class NexChatCenter {
 				let body = esc(m.message || "");
 				if (!body && m.content_type !== "text") body = `[${esc(m.content_type)}]`;
 				const ack = (m.direction === "Outgoing" && m.ack_status) ? ` · ${esc(m.ack_status)}` : "";
-				this.$msgs.append(`<div class="nxc-bubble ${dir}"><div>${body}</div><div class="nxc-meta">${esc(frappe.datetime.str_to_user(m.timestamp))}${ack}</div></div>`);
+				const bot_tag = m.is_bot_reply ? ` · <span title="Sent automatically by the AI">\u{1F916} AI</span>` : "";
+				this.$msgs.append(`<div class="nxc-bubble ${dir}"><div>${body}</div><div class="nxc-meta">${esc(frappe.datetime.str_to_user(m.timestamp))}${ack}${bot_tag}</div></div>`);
 			});
 			this.$msgs.scrollTop(this.$msgs[0].scrollHeight);
 		}});
 	}
 
 	send() {
-		if (this.sending || !this.active) return;
+		if (this.sending || !this.active || !this.$input || this.active.status !== "Open") return;
 		const text = (this.$input.val() || "").trim();
 		if (!text) return;
 		this.sending = true;
 		const $b = this.$thread.find(".nxc-send").prop("disabled", true);
+		// Each channel has its own send path (WhatsApp goes through the
+		// OpenWA gateway, Website/Email just write their own record) -
+		// same args shape either way, just a different method.
+		const SEND_METHOD = {
+			"Web Conversation": "nexchat.website.send_reply",
+			"Email Conversation": "nexchat.email_channel.send_email_reply",
+		};
+		const method = SEND_METHOD[this.active.source_doctype] || "nexchat.api.send_message";
 		frappe.call({
-			method: "nexchat.api.send_message",
+			method,
 			args: { conversation: this.active.name, message: text },
-			callback: () => { this.$input.val(""); this.load_messages(this.active.name); this.refresh_all(true); },
+			callback: (r) => {
+				if (r.message && r.message.requires_details) {
+					frappe.msgprint(__("Contact details requested. Your reply has not been sent. Wait for the visitor to provide name, email and phone, then send again."));
+					return;
+				}
+				this.$input.val(""); this.load_messages(this.active.name); this.refresh_all(true);
+			},
 			always: () => { this.sending = false; $b.prop("disabled", false); this.$input.focus(); },
 		});
 	}
 
 	mark_read(name) {
-		frappe.call({ method: "nexchat.api.mark_read", args: { conversation: name }, callback: () => this.refresh_all(true) });
+		const source_doctype = (this.active && this.active.name === name) ? this.active.source_doctype : "WA Conversation";
+		frappe.call({ method: "nexchat.api.mark_read", args: { conversation: name, source_doctype }, callback: () => this.refresh_all(true) });
 	}
 
 	load_customer(c) {
-		frappe.call({ method: "nexchat.api.customer_summary", args: { conversation: c.name }, callback: (r) => {
-			if (!this.active || this.active.name !== c.name) return;
+		frappe.call({ method: "nexchat.api.customer_summary", args: { conversation: c.name, source_doctype: c.source_doctype }, callback: (r) => {
+			if (!this.active || this.active.name !== c.name || this.active.source_doctype !== c.source_doctype) return;
 			this.render_customer(r.message || {});
 		}});
 	}
@@ -274,14 +405,20 @@ class NexChatCenter {
 	render_customer(s) {
 		const esc = frappe.utils.escape_html;
 		const fmt = (v) => v == null ? "—" : format_currency(v, frappe.defaults.get_default("currency"));
+		const is_website = this.active.source_doctype === "Web Conversation";
+		const visitor_details = is_website ? `
+			<div class="nxc-sub">${__("Email")}: ${esc(s.email || "—")}</div>
+			<div class="nxc-sub">${__("Phone")}: ${esc(s.phone || "—")}</div>
+		` : "";
 		if (!s.customer) {
 			this.$cust.html(`
 				<div style="text-align:center;padding-top:10px">
 					<div style="font-size:13px;font-weight:600">${esc(s.display_name || s.resolved_number || "")}</div>
+					${visitor_details}
 					<div class="nxc-sub">${s.lead ? __("Lead: {0}", [esc(s.lead)]) : __("Not linked to a customer")}</div>
 				</div>
 				<button class="btn btn-default btn-xs nxc-link">${__("Link")}</button>
-				<button class="btn btn-default btn-xs nxc-lead">${__("Create Lead")}</button>
+				<button class="btn btn-default btn-xs nxc-lead">${is_website && s.lead ? __("Open Lead") : __("Create Lead")}</button>
 			`);
 			this.$cust.find(".nxc-link").on("click", () => this.open_link_dialog(s));
 			this.$cust.find(".nxc-lead").on("click", () => this.create_lead(s));
@@ -290,6 +427,7 @@ class NexChatCenter {
 		this.$cust.html(`
 			<div style="text-align:center;padding-bottom:9px;border-bottom:1px solid var(--border-color)">
 				<div style="font-size:13px;font-weight:600">${esc(s.customer_name || s.customer)}</div>
+				${visitor_details}
 				<a class="nxc-open" style="font-size:11px;cursor:pointer">${__("Open customer")} ↗</a>
 			</div>
 			<h6>${__("Outstanding balance")}</h6>
@@ -414,9 +552,42 @@ class NexChatCenter {
 		});
 	}
 
+	create_web_lead(s, conversation) {
+		if (s.lead) {
+			frappe.set_route("Form", "Lead", s.lead);
+			return;
+		}
+		const dialog = new frappe.ui.Dialog({
+			title: __("Create Lead"),
+			fields: [
+				{ fieldname: "lead_name", label: __("Name"), fieldtype: "Data", reqd: 1, default: s.display_name || "" },
+				{ fieldname: "email", label: __("Email"), fieldtype: "Data", options: "Email", default: s.email || "" },
+				{ fieldname: "phone", label: __("Phone"), fieldtype: "Data", options: "Phone", default: s.phone || "" },
+			],
+			primary_action_label: __("Create Lead"),
+			primary_action: (values) => {
+				frappe.call({
+					method: "nexchat.crm.create_web_lead",
+					args: { conversation, ...values },
+					btn: dialog.get_primary_btn(),
+					callback: (r) => {
+						if (!r.message) return;
+						dialog.hide();
+						frappe.set_route("Form", "Lead", r.message);
+					},
+				});
+			},
+		});
+		dialog.show();
+	}
+
 	create_lead(s) {
 		if (!this.active) return;
 		const conv = this.active.name;
+		if (this.active.source_doctype === "Web Conversation") {
+			this.create_web_lead(s, conv);
+			return;
+		}
 		const display = s.display_name || s.resolved_number || "";
 		const phone = s.resolved_number || "";
 		frappe.new_doc("Lead").then(() => {

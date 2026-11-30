@@ -1,0 +1,34 @@
+{% macro message_rows(rows, pending=false) %}
+    <ul style="padding-left: 20px;">
+    {% for row in rows %}
+        <li style="margin-bottom: 10px;">
+            <a href="{{ row.url | e }}">{{ row.conversation | e }}</a>
+            · {{ row.channel | e }} · {{ row.display_time | e }}
+            {% if pending %}
+                · {{ (row.assigned_agent or _("Unassigned")) | e }}
+            {% else %}
+                · {{ _(row.direction) | e }}
+            {% endif %}
+            {% if row.subject %}<br><strong>{{ row.subject | e }}</strong>{% endif %}
+            {% if row.preview %}<br>{{ row.preview | e }}{% endif %}
+        </li>
+    {% endfor %}
+    </ul>
+{% endmacro %}
+
+<div style="max-width: 600px; margin: 20px auto;">
+    <h2>{{ _("NexChat") }}</h2>
+    <h3>{{ _("Still awaiting reply") }} ({{ waiting | length }})</h3>
+    {% if waiting %}
+        {{ message_rows(waiting, pending=true) }}
+    {% else %}
+        <p>{{ _("No messages awaiting a reply.") }}</p>
+    {% endif %}
+
+    <h3>{{ _("Communication activity") }} · {{ date | e }} ({{ activity | length }})</h3>
+    {% if activity %}
+        {{ message_rows(activity) }}
+    {% else %}
+        <p>{{ _("No recorded conversations for this date.") }}</p>
+    {% endif %}
+</div>

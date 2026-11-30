@@ -116,13 +116,16 @@ app_license = "MIT"
 # ---------------
 # Hook on document methods and events
 
-# doc_events = {
-# 	"*": {
-# 		"on_update": "method",
-# 		"on_cancel": "method",
-# 		"on_trash": "method"
-# 	}
-# }
+doc_events = {
+        "Communication": {
+                "after_insert": "nexchat.email_channel.on_communication_insert",
+        },
+        "Quotation": {
+                "before_validate": "nexchat.quotation_events.before_validate_quotation",
+                "after_insert": "nexchat.quotation_events.on_quotation_update",
+                "on_update": "nexchat.quotation_events.on_quotation_update",
+        },
+}
 
 # Scheduled Tasks
 # ---------------
@@ -213,6 +216,10 @@ app_license = "MIT"
 # auth_hooks = [
 # 	"nexchat.auth.validate"
 # ]
+
+override_doctype_class = {
+	"Email Digest": "nexchat.email_digest.NexChatEmailDigest",
+}
 
 after_migrate = ["nexchat.setup.after_migrate"]
 
