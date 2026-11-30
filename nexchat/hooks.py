@@ -217,6 +217,10 @@ doc_events = {
 # 	"nexchat.auth.validate"
 # ]
 
+override_doctype_class = {
+	"Email Digest": "nexchat.email_digest.NexChatEmailDigest",
+}
+
 after_migrate = ["nexchat.setup.after_migrate"]
 
 scheduler_events = {

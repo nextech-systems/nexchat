@@ -12,6 +12,7 @@ def after_migrate():
         ensure_roles()
         ensure_default_session()
         ensure_sales_request_quotation_field()
+        ensure_email_digest_field()
 
 
 def ensure_roles():
@@ -65,5 +66,23 @@ def ensure_sales_request_quotation_field():
 
         create_custom_fields(
                 custom_fields,
+                update=True,
+        )
+
+
+def ensure_email_digest_field():
+        create_custom_fields(
+                {
+                        "Email Digest": [
+                                {
+                                        "fieldname": "custom_include_nexchat",
+                                        "label": "Include NexChat Communications",
+                                        "fieldtype": "Check",
+                                        "insert_after": "frequency",
+                                        "depends_on": 'eval:doc.frequency == "Daily"',
+                                        "default": "0",
+                                }
+                        ]
+                },
                 update=True,
         )
