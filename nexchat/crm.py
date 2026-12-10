@@ -235,7 +235,7 @@ def create_lead(conversation, lead_name=None):
 
 
 @frappe.whitelist(methods=["POST"])
-def create_web_lead(conversation, lead_name, email=None, phone=None):
+def create_web_lead(conversation, lead_name, email=None, phone=None, lead_details=None):
 	"""Save an ERPNext Lead and link its name to this website conversation."""
 	from nexchat.web_security import staff_doc
 	from nexchat.website import _lock_conversation
@@ -256,8 +256,41 @@ def create_web_lead(conversation, lead_name, email=None, phone=None):
 		"email_id": email,
 		"mobile_no": phone,
 	})
+	if lead_details:
+		_apply_web_lead_details(lead, frappe.parse_json(lead_details))
 	lead.insert()
 	lead.check_permission("read")
 	conv.db_set("lead", lead.name, update_modified=False)
 	_sync_queue("Web Conversation", conv.name)
 	return lead.name
+
+
+def _apply_web_lead_details(lead, details):
+	"""Apply the supported fields using the site's actual Lead fieldnames."""
+	if not isinstance(details, dict):
+		frappe.throw(frappe._("Invalid Lead details."))
+
+	for fieldname, value in details.items():
+		field = lead.meta.get_field(fieldname)
+		if not field or field.hidden or field.read_only:
+			frappe.throw(frappe._("Invalid field in Lead details."))
+		if field.fieldtype == "Link" and field.options in ("Customer Group", "Territory"):
+			if not isinstance(value, str):
+				frappe.throw(frappe._("Invalid link in Lead details."))
+			lead.set(fieldname, value)
+		elif field.fieldtype == "Table" and field.options == "Sales Team":
+			if not isinstance(value, list) or any(not isinstance(row, dict) for row in value):
+				frappe.throw(frappe._("Invalid Sales Team rows."))
+			if not value:
+				continue
+			lead.set(fieldname, [])
+			for row in value:
+				percentage = row.get("allocated_percentage")
+				if len(value) == 1 and percentage in (None, ""):
+					percentage = 100
+				lead.append(fieldname, {
+					"sales_person": row.get("sales_person"),
+					"allocated_percentage": percentage,
+				})
+		else:
+			frappe.throw(frappe._("Invalid field in Lead details."))

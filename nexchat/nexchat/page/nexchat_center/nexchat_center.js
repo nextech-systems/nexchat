@@ -552,23 +552,67 @@ class NexChatCenter {
 		});
 	}
 
-	create_web_lead(s, conversation) {
+	async create_web_lead(s, conversation) {
 		if (s.lead) {
 			frappe.set_route("Form", "Lead", s.lead);
 			return;
 		}
+		await frappe.model.with_doctype("Lead");
+		if (this.active?.name !== conversation || this.active?.source_doctype !== "Web Conversation") {
+			return;
+		}
+
+		const leadFields = frappe.meta.get_docfields("Lead");
+		const details = [];
+		for (const [fieldtype, options] of [
+			["Link", "Customer Group"],
+			["Link", "Territory"],
+			["Table", "Sales Team"],
+		]) {
+			for (const field of leadFields) {
+				if (field.fieldtype !== fieldtype || field.options !== options || field.hidden || field.read_only) {
+					continue;
+				}
+				const df = {
+					fieldname: field.fieldname,
+					label: __(field.label),
+					fieldtype,
+					options,
+					reqd: field.reqd,
+				};
+				if (fieldtype === "Table") {
+					df.fields = [
+						{
+							fieldname: "sales_person", label: __("Sales Person"), fieldtype: "Link",
+							options: "Sales Person", reqd: 1, in_list_view: 1,
+							get_query: () => ({ filters: { enabled: 1, is_group: 0 } }),
+						},
+						{
+							fieldname: "allocated_percentage", label: __("Contribution (%)"),
+							fieldtype: "Float", in_list_view: 1,
+						},
+					];
+				} else if (field.default && !field.default.startsWith(":")) {
+					df.default = field.default;
+				}
+				details.push(df);
+			}
+		}
+
 		const dialog = new frappe.ui.Dialog({
 			title: __("Create Lead"),
 			fields: [
 				{ fieldname: "lead_name", label: __("Name"), fieldtype: "Data", reqd: 1, default: s.display_name || "" },
 				{ fieldname: "email", label: __("Email"), fieldtype: "Data", options: "Email", default: s.email || "" },
 				{ fieldname: "phone", label: __("Phone"), fieldtype: "Data", options: "Phone", default: s.phone || "" },
+				...details,
 			],
 			primary_action_label: __("Create Lead"),
 			primary_action: (values) => {
+				const { lead_name, email, phone, ...lead_details } = values;
 				frappe.call({
 					method: "nexchat.crm.create_web_lead",
-					args: { conversation, ...values },
+					args: { conversation, lead_name, email, phone, lead_details },
 					btn: dialog.get_primary_btn(),
 					callback: (r) => {
 						if (!r.message) return;
