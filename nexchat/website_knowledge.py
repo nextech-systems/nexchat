@@ -13,6 +13,16 @@ from frappe.utils import strip_html
 
 REVIEW_DOCTYPE = "NexChat Knowledge Review"
 CLARIFICATION = "Which product did you mean?"
+CLASSIC_COLOUR_QUESTION = "What colour are you looking for?"
+CLASSIC_TILE_REPLY = (
+    f"Yes, we sell Classic metal roofing tiles. {CLASSIC_COLOUR_QUESTION} "
+    "Are you matching an existing roof?"
+)
+CLASSIC_ROOF_CONTEXT = re.compile(
+    r"^(?:yes|no|(?:a )?new roof|(?:an )?(?:existing|old) roof|"
+    r"(?:(?:i am|i'm) )?match(?:ing)? (?:an? |my |the )?(?:existing |old )?(?:roof|tiles))$",
+    re.IGNORECASE,
+)
 CATALOG_REQUEST = re.compile(
     r"^(?:hi[,.! ]+|hello[,.! ]+)?"
     r"(?:(?:do you (?:sell|carry|offer)|can i buy)(?: +(.+))?|is (.+) a product you sell)$",
@@ -161,14 +171,33 @@ def _catalog_matches(query):
             if ranked[0][0] - score <= 0.04]
 
 
+def _classic_family_query(query):
+    terms = tuple(word for word in query if word not in {"metal", "roof", "roofing"})
+    if len(terms) != 2:
+        return False
+    return max(_score(terms, ("classic", tile)) for tile in ("tile", "tiles")) >= 0.85
+
+
 def catalog_reply(message, history):
     """Return a public reply and whether this product question needs review."""
     text = " ".join(message.split()).strip(" .?!")
     match = CATALOG_REQUEST.fullmatch(text)
+    previous_reply = (history[-1].message or "") if history and history[-1].is_bot_reply else ""
     if match:
         product = match.group(1) or match.group(2) or ""
-    elif (history and history[-1].is_bot_reply
-          and (history[-1].message or "").startswith(CLARIFICATION)):
+    elif previous_reply in (CLASSIC_TILE_REPLY, CLASSIC_COLOUR_QUESTION):
+        roof_context = re.sub(r"^(?:yes|no),\s*", "", text, flags=re.I)
+        if CLASSIC_ROOF_CONTEXT.fullmatch(roof_context):
+            return CLASSIC_COLOUR_QUESTION, False
+        if re.match(r"^(?:what|where|when|why|how|can|could|do|does|is|are)\b", text, re.I):
+            return None, False
+        colour = re.sub(r"^(?:i (?:want|need|prefer|would like)|(?:the )?colou?r is) ", "", text, flags=re.I)
+        colour = colour.split(",", 1)[0]
+        terms = _tokens(colour)
+        if not 1 <= len(terms) <= 4 or any(term.isdecimal() for term in terms):
+            return None, False
+        product = f"classic tile {colour}"
+    elif previous_reply.startswith(CLARIFICATION):
         product = text
     else:
         return None, False
@@ -176,6 +205,14 @@ def catalog_reply(message, history):
     query = _tokens(product)
     if not query or " ".join(query) in GENERAL_CATALOG_QUESTIONS:
         return None, False
+    if _classic_family_query(query):
+        family = _catalog_matches(("classic", "tile"))
+        if any(
+            "classic" in terms and {"tile", "tiles"}.intersection(terms)
+            for terms in (_tokens(name) for name, _ in family)
+        ):
+            return CLASSIC_TILE_REPLY, False
+
     candidates = _catalog_matches(query)
     if len(candidates) == 1:
         name, description_only = candidates[0]
