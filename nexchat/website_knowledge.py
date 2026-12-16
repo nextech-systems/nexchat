@@ -19,13 +19,19 @@ COLOUR_NOT_FOUND = "I couldn’t find a catalogue match for that colour."
 COLOUR_EXACT_OR_ALT = "Does the colour need to match something you already have, or would another shade work?"
 COLOUR_MATCH_DETAIL = "What is the colour name or product code you need to match?"
 COLOUR_ALTERNATIVE = "What other shade or finish would work for you?"
+NO_COLOUR_OPTIONS = "This item doesn’t come in colour options. Would the standard version work for your job?"
 CLASSIC_COLOUR_MATCHES = "I found these Classic tile options in our catalogue:"
 CLASSIC_COLOUR_NOT_FOUND = "I couldn’t find a Classic tile in that colour in our catalogue."
 COLOUR_WORDS = {
     "beige", "black", "blue", "bronze", "brown", "burgundy", "charcoal", "clear", "copper",
     "cream", "gold", "green", "grey", "ivory", "maroon", "natural", "orange", "pink",
-    "purple", "red", "silver", "tan", "terracotta", "unpainted", "white", "yellow",
+    "purple", "red", "silver", "tan", "terracotta", "transparent", "translucent",
+    "unpainted", "white", "yellow",
 }
+COLOUR_ATTRIBUTES = ("Colour", "Color", "Finish")
+DESCRIPTION_COLOUR = re.compile(
+    r"^\s*(?:colou?r|finish)\s*:\s*([\w '\-/]{1,55})\s*$", re.I | re.M
+)
 COLOUR_OVERVIEW = re.compile(
     r"^(?:what|which|show me|list|any)\b.*\b(?:colou?rs?|shades?|finishes)\b", re.I
 )
@@ -197,18 +203,21 @@ def _score(query, label):
     return sum(scores) / len(scores) - (0.04 if len(label) > len(query) else 0.02)
 
 
+def _description_text(description):
+    separated = re.sub(r"<(?:br\b[^>]*|/(?:p|div|li|tr|h[1-6])\s*)>", "\n", description, flags=re.I)
+    return unescape(strip_html(separated))
+
+
 def _description_score(query, name, description):
     # Block boundaries keep unrelated specs from combining into a match.
-    separated = re.sub(r"<(?:br\b[^>]*|/(?:p|div|li|tr|h[1-6])\s*)>", "\n", description, flags=re.I)
-    text = unescape(strip_html(separated))
-    sections = re.split(r"[\r\n]+|[.!?](?=\s|$)", text)
+    sections = re.split(r"[\r\n]+|[.!?](?=\s|$)", description)
     return max(
         (_score(query, tuple(dict.fromkeys((*name, *_tokens(section))))) for section in sections if section.strip()),
         default=0.0,
     )
 
 
-def _catalog_matches(query):
+def _catalog_matches(query, *, shade=(), documented_colours=False):
     items = frappe.get_all(
         "Item",
         filters={"disabled": 0, "is_sales_item": 1},
@@ -226,6 +235,17 @@ def _catalog_matches(query):
     ):
         reviewed_aliases[review.approved_item].append(review.approved_alias)
 
+    attributes = defaultdict(list)
+    if shade or documented_colours:
+        for row in frappe.get_all(
+            "Item Variant Attribute",
+            filters={"parenttype": "Item", "parentfield": "attributes",
+                     "attribute": ["in", COLOUR_ATTRIBUTES]},
+            fields=["parent", "attribute_value"],
+        ):
+            if row.attribute_value:
+                attributes[row.parent].append(row.attribute_value)
+
     matches = {}
     for item in items:
         name = " ".join((item.item_name or "").split())
@@ -235,18 +255,36 @@ def _catalog_matches(query):
         aliases = (item.custom_nexchat_product_aliases or "").splitlines()
         aliases.extend(reviewed_aliases[item.name])
         label_score = max(_score(query, _tokens(label)) for label in [name, *aliases])
-        description_score = _description_score(query, name_tokens, item.description or "")
+        description = _description_text(item.description or "")
+        description_score = _description_score(query, name_tokens, description)
         description_only = label_score < 0.78
         score = max(label_score, description_score - 0.05 if description_score >= 0.82 else 0)
+        if score < 0.77:
+            continue
+
+        if shade or documented_colours:
+            colours = [value.strip() for value in (
+                attributes[item.name] or DESCRIPTION_COLOUR.findall(description)
+            ) if value.strip() and value.strip().casefold() not in {"n/a", "none", "standard", "not applicable"}]
+            if colours:
+                if shade:
+                    colours = [value for value in colours if _score(shade, _tokens(value)) >= 0.78]
+                    if not colours:
+                        continue
+                colour = colours[0]
+                if not set(_tokens(colour)).issubset(name_tokens):
+                    name = f"{name} ({colour})"
+            elif not COLOUR_WORDS.intersection(name_tokens) or (shade and _score(shade, name_tokens) < 0.78):
+                continue
         key = name.casefold()
-        if score >= 0.77 and (key not in matches or score > matches[key][0]):
+        if key not in matches or score > matches[key][0]:
             matches[key] = (score, name, description_only)
 
     ranked = sorted(matches.values(), key=lambda match: (-match[0], match[1]))
     if not ranked:
         return []
     return [(name, description_only) for score, name, description_only in ranked
-            if ranked[0][0] - score <= 0.04]
+            if ranked[0][0] - score <= 0.040001]
 
 
 def _classic_family_query(query):
@@ -286,7 +324,8 @@ def _previous_catalog_product(previous, history):
 
 
 def _picking_colour(previous):
-    return previous in (CLASSIC_TILE_REPLY, CLASSIC_COLOUR_QUESTION, COLOUR_MATCH_DETAIL, COLOUR_ALTERNATIVE) or (
+    return previous in (CLASSIC_TILE_REPLY, CLASSIC_COLOUR_QUESTION, COLOUR_MATCH_DETAIL,
+                        COLOUR_ALTERNATIVE, NO_COLOUR_OPTIONS) or (
         previous.startswith((COLOUR_MATCHES, COLOUR_NOT_FOUND, CLASSIC_COLOUR_MATCHES, CLASSIC_COLOUR_NOT_FOUND))
     )
 
@@ -297,25 +336,25 @@ def _colour_terms(text):
 
 def _with_shade(product, shade):
     matches = {}
+    query = _tokens(product)
     for alternative in re.split(r"\bor\b", shade, maxsplit=2, flags=re.I):
         words = _colour_terms(alternative)
         if not 1 <= len(words) <= 5 or any(word.isdecimal() for word in words):
             continue
-        query = tuple(dict.fromkeys((*_tokens(product), *words)))
-        found = _catalog_matches(query)
+        found = _catalog_matches(query, shade=words)
         if not found:
             # Try a singular shade, while leaving names such as "gloss" intact.
             singular = tuple(word[:-1] if len(word) >= 4 and word.endswith("s") and not word.endswith("ss")
                              else word for word in words)
             if singular != words:
-                found = _catalog_matches(tuple(dict.fromkeys((*_tokens(product), *singular))))
+                found = _catalog_matches(query, shade=singular)
         matches.update(found)
     return list(matches.items())
 
 
 def _show_colour_matches(candidates, *, examples=False, classic=False):
     if not candidates:
-        return COLOUR_ALTERNATIVE
+        return NO_COLOUR_OPTIONS
     names = [name.title() if name.isupper() else name for name, _ in candidates[:3]]
     question = "Do any of these work, or is there another shade you have in mind?" if examples else "Which option suits you?"
     intro = CLASSIC_COLOUR_MATCHES if classic else COLOUR_MATCHES
@@ -326,8 +365,16 @@ def _colour_reply(text, previous, product):
     text = text.replace("’", "'")
     choosing = _picking_colour(previous)
     classic = product == "classic tile"
+    if previous == NO_COLOUR_OPTIONS:
+        if text.casefold() in {"yes", "yes please", "that's fine", "standard", "standard is fine"}:
+            return PRODUCT_STOCK_DETAILS
+        if text.casefold() in {"no", "no thanks"}:
+            return COLOUR_MATCH_DETAIL
     if COLOUR_OVERVIEW.match(text) or (choosing and COLOUR_CHANGE.fullmatch(text)):
-        return _show_colour_matches(_catalog_matches(_tokens(product)), examples=True, classic=classic)
+        matches = _catalog_matches(_tokens(product), documented_colours=True)
+        if not matches and not _catalog_matches(_tokens(product)):
+            return COLOUR_ALTERNATIVE
+        return _show_colour_matches(matches, examples=True, classic=classic)
     roof_context = re.sub(r"^(?:yes|no),\s*", "", text, flags=re.I)
     if previous in (CLASSIC_TILE_REPLY, CLASSIC_COLOUR_QUESTION) and CLASSIC_ROOF_CONTEXT.fullmatch(roof_context):
         return CLASSIC_COLOUR_QUESTION
@@ -350,6 +397,9 @@ def _colour_reply(text, previous, product):
 
     candidates = _with_shade(product, colour)
     if not candidates:
+        if colour_intent and not _catalog_matches(_tokens(product), documented_colours=True):
+            if _catalog_matches(_tokens(product)):
+                return NO_COLOUR_OPTIONS
         missing = CLASSIC_COLOUR_NOT_FOUND if classic else COLOUR_NOT_FOUND
         return missing + " " + COLOUR_EXACT_OR_ALT if colour_intent else None
     if len(candidates) > 1:
@@ -422,6 +472,8 @@ def classic_stock_reply(message, history):
             shade = question.group("shade") or question.group("available_shade")
             matches = _with_shade(product, shade)
             if not matches:
+                if not _catalog_matches(_tokens(product), documented_colours=True) and _catalog_matches(_tokens(product)):
+                    return NO_COLOUR_OPTIONS, False
                 missing = CLASSIC_COLOUR_NOT_FOUND if product == "classic tile" else COLOUR_NOT_FOUND
                 return missing + " " + COLOUR_EXACT_OR_ALT, False
             names = [name.title() if name.isupper() else name for name, _ in matches[:3]]
