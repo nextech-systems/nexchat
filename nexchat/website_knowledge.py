@@ -240,7 +240,18 @@ def catalog_reply(message, history):
             return None, False
         product = f"classic tile {colour}"
     elif previous_reply.startswith(CLARIFICATION):
+        if re.match(r"^(?:what|where|when|why|how|can|could|do|does|is|are)\b", text, re.I):
+            return None, False
         product = text
+        for row in reversed(history[:-1]):
+            if row.get("direction") != "Incoming":
+                continue
+            original = CATALOG_REQUEST.fullmatch(" ".join((row.message or "").split()).strip(" .?!"))
+            if original and (original.group(1) or original.group(2)):
+                product = f"{original.group(1) or original.group(2)} {text}"
+                break
+        if product == text and len(_tokens(text)) < 2:
+            return None, True
     else:
         return None, False
 

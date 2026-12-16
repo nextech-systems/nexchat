@@ -221,6 +221,7 @@ after_migrate = ["nexchat.setup.after_migrate"]
 
 scheduler_events = {
 	"cron": {
+		"0 20 * * *": ["nexchat.knowledge_suggestions.run"],
 		"* * * * *": [
 			"nexchat.locks.run_sla_checks"
 		]

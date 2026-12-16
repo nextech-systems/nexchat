@@ -9,7 +9,11 @@
   "incoming_message",
   "resolution",
   "approved_item",
-  "approved_alias"
+  "approved_alias",
+  "suggestion_section",
+  "suggestion_status",
+  "suggested_item",
+  "suggested_alias"
  ],
  "fields": [
   {
@@ -65,6 +69,33 @@
    "fieldtype": "Data",
    "label": "Approved Product Alias",
    "description": "Public product wording. Takes effect when the review is marked Reviewed."
+  },
+  {
+   "fieldname": "suggestion_section",
+   "label": "After-hours suggestion",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "suggestion_status",
+   "label": "Suggestion Status",
+   "fieldtype": "Select",
+   "options": "\nSuggested\nNo safe suggestion\nSkipped",
+   "read_only": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "suggested_item",
+   "label": "Suggested Item",
+   "fieldtype": "Link",
+   "options": "Item",
+   "read_only": 1
+  },
+  {
+   "fieldname": "suggested_alias",
+   "label": "Suggested Product Alias",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "description": "Review the suggestion and enter the approved values above to make the alias available to Tars."
   }
  ],
  "module": "NexChat",
