@@ -14,16 +14,37 @@ from frappe.utils import strip_html
 REVIEW_DOCTYPE = "NexChat Knowledge Review"
 CLARIFICATION = "Which product did you mean?"
 CLASSIC_COLOUR_QUESTION = "What colour are you looking for?"
+COLOUR_MATCHES = "I found these catalogue matches:"
+COLOUR_NOT_FOUND = "I couldn’t find a catalogue match for that colour."
+COLOUR_EXACT_OR_ALT = "Does the colour need to match something you already have, or would another shade work?"
+COLOUR_MATCH_DETAIL = "What is the colour name or product code you need to match?"
+COLOUR_ALTERNATIVE = "What other shade or finish would work for you?"
 CLASSIC_COLOUR_MATCHES = "I found these Classic tile options in our catalogue:"
 CLASSIC_COLOUR_NOT_FOUND = "I couldn’t find a Classic tile in that colour in our catalogue."
+COLOUR_WORDS = {
+    "beige", "black", "blue", "bronze", "brown", "burgundy", "charcoal", "clear", "copper",
+    "cream", "gold", "green", "grey", "ivory", "maroon", "natural", "orange", "pink",
+    "purple", "red", "silver", "tan", "terracotta", "unpainted", "white", "yellow",
+}
+COLOUR_OVERVIEW = re.compile(
+    r"^(?:what|which|show me|list|any)\b.*\b(?:colou?rs?|shades?|finishes)\b", re.I
+)
+COLOUR_CHANGE = re.compile(
+    r"^(?:(?:show me |try |i(?:'m| am) open to )?(?:an? )?(?:other|another|different)"
+    r" (?:colou?r|shade|finish)|(?:anything|something) else|i(?:'m| am) flexible)$", re.I
+)
+COLOUR_MATCH_EXISTING = re.compile(
+    r"\b(?:same colou?r|exact match|match(?:ing)? (?:an? |the |my |it\b)|"
+    r"existing (?:roof|ones?|tiles|gutter|product)|replacement)\b", re.I
+)
 CLASSIC_COLOUR_PREFIX = re.compile(
-    r"^(?:i (?:want|need|prefer|would like|would love)|i'd (?:like|prefer|love)|"
-    r"(?:the )?colou?r is|can i (?:get|have))\s+",
+    r"^(?:i (?:want|need|prefer|would like|would love|am looking for)|i'd (?:like|prefer|love)|"
+    r"i'm looking for|looking for|(?:the )?colou?r is|can i (?:get|have))\s+",
     re.IGNORECASE,
 )
 CLASSIC_COLOUR_FILLER = {
     "something", "anything", "one", "ones", "in", "colour", "color", "coloured", "colored",
-    "classic", "tile", "tiles",
+    "classic", "tile", "tiles", "shade", "finish",
 }
 CLASSIC_TILE_REPLY = (
     f"Yes, we sell Classic metal roofing tiles. {CLASSIC_COLOUR_QUESTION} "
@@ -35,15 +56,19 @@ CLASSIC_ROOF_CONTEXT = re.compile(
     re.IGNORECASE,
 )
 CLASSIC_STOCK_QUESTION = re.compile(
-    r"do you have (?:any )?(?P<shade>[a-z]+(?: [a-z]+){0,2}) in stock(?: today)?",
+    r"(?:do you have (?:any )?(?P<shade>[a-z]+(?: [a-z]+){0,2}) in stock(?: today)?|"
+    r"(?:is it available|are they available) in (?P<available_shade>[a-z]+(?: [a-z]+){0,2}))",
     re.IGNORECASE,
 )
 CLASSIC_STOCK_DETAILS = "How many tiles do you need, and which branch works for you, Mandeville or Kingston?"
 CLASSIC_QUANTITY_QUESTION = "How many tiles do you need for"
 CLASSIC_BRANCH_QUESTION = "Which branch works for your"
+PRODUCT_STOCK_DETAILS = "What quantity do you need, and which branch works for you, Mandeville or Kingston?"
+PRODUCT_QUANTITY_QUESTION = "What quantity do you need for"
+PRODUCT_BRANCH_QUESTION = "Which branch works for the quantity of"
 CLASSIC_STOCK_INPUT = re.compile(
     r"(?:(?:i need |about |around )?(?P<quantity>[1-9]\d*(?:,\d{3})*)"
-    r"(?: (?:tiles|pieces|pcs))?)?(?:[, ]*(?:for |at |in )?"
+    r"(?: (?:tiles|pieces|pcs|units|lengths|rolls|tubes|pounds))?)?(?:[, ]*(?:for |at |in )?"
     r"(?P<branch>mandeville|kingston))?",
     re.IGNORECASE,
 )
@@ -123,7 +148,7 @@ def recent_messages(conversation, incoming_message):
         filters={"conversation": conversation, "creation": ["<", received]},
         fields=["direction", "message", "is_bot_reply"],
         order_by="creation desc",
-        limit_page_length=6,
+        limit_page_length=8,
     )
     return list(reversed(rows))
 
@@ -231,44 +256,134 @@ def _classic_family_query(query):
     return max(_score(terms, ("classic", tile)) for tile in ("tile", "tiles")) >= 0.85
 
 
+def _catalog_product(text):
+    match = CATALOG_REQUEST.fullmatch(" ".join(text.split()).strip(" .?!"))
+    return (match.group(1) or match.group(2) or "") if match else ""
+
+
+def _split_colour_clause(product):
+    parts = re.split(r"\s+in\s+", product, flags=re.I)
+    if len(parts) > 1:
+        base = " in ".join(parts[:-1])
+        shade = parts[-1]
+        if any(word.isalpha() for word in _tokens(base)) and _colour_terms(shade):
+            return base, shade
+    return product, ""
+
+
+def _previous_catalog_product(previous, history):
+    for row in reversed(history[:-1]):
+        if row.get("direction") == "Incoming":
+            product = _catalog_product(row.message or "")
+            if product and " ".join(_tokens(product)) not in GENERAL_CATALOG_QUESTIONS:
+                base, _ = _split_colour_clause(product)
+                return "classic tile" if _classic_family_query(_tokens(base)) else base
+    if previous in (CLASSIC_TILE_REPLY, CLASSIC_COLOUR_QUESTION) or previous.startswith(
+        (CLASSIC_COLOUR_MATCHES, CLASSIC_COLOUR_NOT_FOUND)
+    ):
+        return "classic tile"
+    return ""
+
+
+def _picking_colour(previous):
+    return previous in (CLASSIC_TILE_REPLY, CLASSIC_COLOUR_QUESTION, COLOUR_MATCH_DETAIL, COLOUR_ALTERNATIVE) or (
+        previous.startswith((COLOUR_MATCHES, COLOUR_NOT_FOUND, CLASSIC_COLOUR_MATCHES, CLASSIC_COLOUR_NOT_FOUND))
+    )
+
+
+def _colour_terms(text):
+    return tuple(word for word in _tokens(text) if word not in CLASSIC_COLOUR_FILLER)
+
+
+def _with_shade(product, shade):
+    matches = {}
+    for alternative in re.split(r"\bor\b", shade, maxsplit=2, flags=re.I):
+        words = _colour_terms(alternative)
+        if not 1 <= len(words) <= 5 or any(word.isdecimal() for word in words):
+            continue
+        query = tuple(dict.fromkeys((*_tokens(product), *words)))
+        found = _catalog_matches(query)
+        if not found:
+            # Try a singular shade, while leaving names such as "gloss" intact.
+            singular = tuple(word[:-1] if len(word) >= 4 and word.endswith("s") and not word.endswith("ss")
+                             else word for word in words)
+            if singular != words:
+                found = _catalog_matches(tuple(dict.fromkeys((*_tokens(product), *singular))))
+        matches.update(found)
+    return list(matches.items())
+
+
+def _show_colour_matches(candidates, *, examples=False, classic=False):
+    if not candidates:
+        return COLOUR_ALTERNATIVE
+    names = [name.title() if name.isupper() else name for name, _ in candidates[:3]]
+    question = "Do any of these work, or is there another shade you have in mind?" if examples else "Which option suits you?"
+    intro = CLASSIC_COLOUR_MATCHES if classic else COLOUR_MATCHES
+    return f"{intro} {', '.join(names)}. {question}"
+
+
+def _colour_reply(text, previous, product):
+    text = text.replace("’", "'")
+    choosing = _picking_colour(previous)
+    classic = product == "classic tile"
+    if COLOUR_OVERVIEW.match(text) or (choosing and COLOUR_CHANGE.fullmatch(text)):
+        return _show_colour_matches(_catalog_matches(_tokens(product)), examples=True, classic=classic)
+    roof_context = re.sub(r"^(?:yes|no),\s*", "", text, flags=re.I)
+    if previous in (CLASSIC_TILE_REPLY, CLASSIC_COLOUR_QUESTION) and CLASSIC_ROOF_CONTEXT.fullmatch(roof_context):
+        return CLASSIC_COLOUR_QUESTION
+    if choosing and COLOUR_MATCH_EXISTING.search(text):
+        return COLOUR_MATCH_DETAIL
+    if choosing and text.casefold() in {"yes", "no"} and previous.startswith(
+        (COLOUR_NOT_FOUND, CLASSIC_COLOUR_NOT_FOUND)
+    ):
+        return COLOUR_NOT_FOUND + " " + COLOUR_EXACT_OR_ALT
+
+    colour = CLASSIC_COLOUR_PREFIX.sub("", text).split(",", 1)[0]
+    words = _colour_terms(colour)
+    if not words or re.match(r"^(?:what|where|when|why|how|can|could|do|does|is|are)\b", colour, re.I):
+        return None
+    if not 1 <= len(words) <= 5 or any(word.isdecimal() for word in words):
+        return None
+    colour_intent = choosing or bool(COLOUR_WORDS.intersection(words)) or bool(
+        re.search(r"\b(?:something|anything|colou?r|shade|finish)\b", text, re.I)
+    )
+
+    candidates = _with_shade(product, colour)
+    if not candidates:
+        missing = CLASSIC_COLOUR_NOT_FOUND if classic else COLOUR_NOT_FOUND
+        return missing + " " + COLOUR_EXACT_OR_ALT if colour_intent else None
+    if len(candidates) > 1:
+        return _show_colour_matches(candidates, classic=classic)
+    return _single_catalog_reply(candidates[0])
+
+
+def _single_catalog_reply(candidate):
+    name, description_only = candidate
+    if description_only:
+        return f"I found {name} in our catalog. Is that the product you mean?"
+    return f"Yes, we sell {name}."
+
+
 def catalog_reply(message, history):
     """Return a public reply and whether this product question needs review."""
     text = " ".join(message.split()).strip(" .?!")
-    match = CATALOG_REQUEST.fullmatch(text)
-    previous_reply = (history[-1].message or "") if history and history[-1].is_bot_reply else ""
-    choosing_classic_colour = previous_reply in (CLASSIC_TILE_REPLY, CLASSIC_COLOUR_QUESTION) or (
-        previous_reply.startswith((CLASSIC_COLOUR_MATCHES, CLASSIC_COLOUR_NOT_FOUND))
-    )
-    colour_terms = ()
-    if match:
-        product = match.group(1) or match.group(2) or ""
-    elif choosing_classic_colour:
-        roof_context = re.sub(r"^(?:yes|no),\s*", "", text, flags=re.I)
-        if CLASSIC_ROOF_CONTEXT.fullmatch(roof_context):
-            return CLASSIC_COLOUR_QUESTION, False
-        text = text.replace("’", "'")
-        colour = CLASSIC_COLOUR_PREFIX.sub("", text).split(",", 1)[0]
-        if re.match(r"^(?:what|where|when|why|how|can|could|do|does|is|are)\b", colour, re.I):
+    product = _catalog_product(text)
+    previous = (history[-1].message or "") if history and history[-1].is_bot_reply else ""
+    if not product and (previous.startswith((CLARIFICATION, "Yes, we sell ", "I found "))
+                        or _picking_colour(previous)):
+        base = _previous_catalog_product(previous, history)
+        if base:
+            colour_reply = _colour_reply(text, previous, base)
+            if colour_reply:
+                return colour_reply, False
+        if previous.startswith(CLARIFICATION):
+            if re.match(r"^(?:what|where|when|why|how|can|could|do|does|is|are)\b", text, re.I):
+                return None, False
+            product = f"{base} {text}".strip()
+            if not base and len(_tokens(text)) < 2:
+                return None, True
+        else:
             return None, False
-        colour_terms = tuple(word for word in _tokens(colour) if word not in CLASSIC_COLOUR_FILLER)
-        if not 1 <= len(colour_terms) <= 4 or any(term.isdecimal() for term in colour_terms):
-            return None, False
-        product = "classic tile " + " ".join(colour_terms)
-    elif previous_reply.startswith(CLARIFICATION):
-        if re.match(r"^(?:what|where|when|why|how|can|could|do|does|is|are)\b", text, re.I):
-            return None, False
-        product = text
-        for row in reversed(history[:-1]):
-            if row.get("direction") != "Incoming":
-                continue
-            original = CATALOG_REQUEST.fullmatch(" ".join((row.message or "").split()).strip(" .?!"))
-            if original and (original.group(1) or original.group(2)):
-                product = f"{original.group(1) or original.group(2)} {text}"
-                break
-        if product == text and len(_tokens(text)) < 2:
-            return None, True
-    else:
-        return None, False
 
     query = _tokens(product)
     if not query or " ".join(query) in GENERAL_CATALOG_QUESTIONS:
@@ -282,16 +397,14 @@ def catalog_reply(message, history):
             return CLASSIC_TILE_REPLY, False
 
     candidates = _catalog_matches(query)
-    if colour_terms and not candidates:
-        return f"{CLASSIC_COLOUR_NOT_FOUND} Would you like to try another shade?", False
-    if colour_terms and len(candidates) > 1:
-        names = [name.title() if name.isupper() else name for name, _ in candidates[:3]]
-        return f"{CLASSIC_COLOUR_MATCHES} {', '.join(names)}. Which shade would you like?", False
+    if not candidates:
+        base, shade = _split_colour_clause(product)
+        if shade and _catalog_matches(_tokens(base)):
+            reply = _colour_reply(shade, COLOUR_ALTERNATIVE, base)
+            if reply:
+                return reply, False
     if len(candidates) == 1:
-        name, description_only = candidates[0]
-        if description_only:
-            return f"I found {name} in our catalog. Is that the product you mean?", False
-        return f"Yes, we sell {name}.", False
+        return _single_catalog_reply(candidates[0]), False
     if candidates:
         return f"{CLARIFICATION} " + ", ".join(name for name, _ in candidates[:3]) + ".", False
     return None, True
@@ -301,24 +414,26 @@ def classic_stock_reply(message, history):
     """Propose catalog matches and collect details for staff to check stock."""
     previous = (history[-1].message or "") if history and history[-1].is_bot_reply else ""
     text = " ".join(message.split()).strip(" .?!")
-    if previous in (CLASSIC_TILE_REPLY, CLASSIC_COLOUR_QUESTION):
-        question = CLASSIC_STOCK_QUESTION.fullmatch(text)
-        if not question:
-            return None, False
-        shade = question.group("shade").lower()
-        shade = {"greys": "grey", "gray": "grey", "grays": "grey"}.get(shade, shade)
-        matches = _catalog_matches(_tokens(f"classic tile {shade}"))
-        names = [name.title() if name.isupper() else name for name, _ in matches[:3]]
-        if not names:
-            return None, False
-        return (
-            f"Our Classic tile catalogue includes {', '.join(names)}. {CLASSIC_STOCK_DETAILS}",
-            False,
-        )
+    question = CLASSIC_STOCK_QUESTION.fullmatch(text)
+    if question and (previous.startswith((CLARIFICATION, "Yes, we sell ", "I found "))
+                     or _picking_colour(previous)):
+        product = _previous_catalog_product(previous, history)
+        if product:
+            shade = question.group("shade") or question.group("available_shade")
+            matches = _with_shade(product, shade)
+            if not matches:
+                missing = CLASSIC_COLOUR_NOT_FOUND if product == "classic tile" else COLOUR_NOT_FOUND
+                return missing + " " + COLOUR_EXACT_OR_ALT, False
+            names = [name.title() if name.isupper() else name for name, _ in matches[:3]]
+            product_label, probe = (
+                ("Our Classic tile catalogue includes", CLASSIC_STOCK_DETAILS)
+                if product == "classic tile" else ("Our catalogue includes", PRODUCT_STOCK_DETAILS)
+            )
+            return f"{product_label} {', '.join(names)}. {probe}", False
 
-    asking_quantity = previous.startswith(CLASSIC_QUANTITY_QUESTION)
-    asking_branch = previous.startswith(CLASSIC_BRANCH_QUESTION)
-    if not (previous.endswith(CLASSIC_STOCK_DETAILS) or asking_quantity or asking_branch):
+    asking_quantity = previous.startswith((CLASSIC_QUANTITY_QUESTION, PRODUCT_QUANTITY_QUESTION))
+    asking_branch = previous.startswith((CLASSIC_BRANCH_QUESTION, PRODUCT_BRANCH_QUESTION))
+    if not (previous.endswith((CLASSIC_STOCK_DETAILS, PRODUCT_STOCK_DETAILS)) or asking_quantity or asking_branch):
         return None, False
     details = CLASSIC_STOCK_INPUT.fullmatch(text)
     if not details or not (details.group("quantity") or details.group("branch")):
@@ -327,9 +442,15 @@ def classic_stock_reply(message, history):
     branch = details.group("branch")
     if (quantity or asking_branch) and (branch or asking_quantity):
         return None, True
+    classic = previous.endswith(CLASSIC_STOCK_DETAILS) or previous.startswith(
+        (CLASSIC_QUANTITY_QUESTION, CLASSIC_BRANCH_QUESTION)
+    )
     if branch:
-        return f"{CLASSIC_QUANTITY_QUESTION} {branch.title()}?", False
-    return f"{CLASSIC_BRANCH_QUESTION} {quantity} tiles, Mandeville or Kingston?", False
+        prompt = CLASSIC_QUANTITY_QUESTION if classic else PRODUCT_QUANTITY_QUESTION
+        return f"{prompt} {branch.title()}?", False
+    prompt = CLASSIC_BRANCH_QUESTION if classic else PRODUCT_BRANCH_QUESTION
+    units = " tiles" if classic else ""
+    return f"{prompt} {quantity}{units}, Mandeville or Kingston?", False
 
 
 def record_miss(conversation, incoming_message, reason):
