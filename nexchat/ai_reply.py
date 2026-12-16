@@ -60,6 +60,28 @@ UNCERTAINTY_MARKERS = (
 )
 
 
+WEB_GREETING = re.compile(r"^(?:hi|hello|hey)(?: there| tars)?$|^good (?:morning|afternoon|evening)(?: tars)?$")
+WEB_THANKS = re.compile(r"^(?:thank you|thanks)(?: tars| very much)?$")
+WEB_LOCATION = re.compile(
+	r"^(?:where (?:are you(?: located)?|are your (?:stores|branches)|"
+	r"is your (?:store|office|branch|shop)(?: located)?)|"
+	r"(?:what is|what's) your (?:address|location)|"
+	r"(?:your )?(?:address|location|store locations|branch locations))$"
+)
+
+
+def _website_quick_reply(text):
+	question = " ".join(text.casefold().split()).strip(" .,!?:…")
+	if WEB_GREETING.fullmatch(question):
+		return "Hello! How can I help you today?"
+	if WEB_THANKS.fullmatch(question):
+		return "You're welcome!"
+	question = re.sub(r"^(?:hi|hello|hey)(?: tars)?[,.! ]+", "", question)
+	if WEB_LOCATION.fullmatch(question):
+		return frappe.conf.get("nexchat_web_location_reply")
+	return None
+
+
 def _settings():
 	return frappe.get_single("NexChat Settings")
 
@@ -206,15 +228,24 @@ def maybe_auto_reply(source_doctype, conversation_name, message_text):
 		if not frappe.db.exists(source_doctype, conversation_name):
 			return
 		conv = frappe.get_doc(source_doctype, conversation_name)
-		if source_doctype == "Web Conversation" and conv.status == "Open":
-			settings = _settings()
-			if not settings.get("ai_enabled") or not settings.get("ai_ollama_url"):
-				_send_escalation_ack(source_doctype, conv)
-				return
-
 		text = (message_text or "").strip()
 		if not text:
 			return
+
+		if source_doctype == "Web Conversation":
+			from nexchat.website import _handover_pending
+
+			if conv.status != "Open" or _handover_pending(conv):
+				return
+			settings = _settings()
+			quick_reply = _website_quick_reply(text)
+			if quick_reply:
+				if settings.get("ai_enabled"):
+					_dispatch_send(source_doctype, conv, quick_reply, by_bot=True, is_acknowledgment=False)
+				return
+			if not settings.get("ai_enabled") or not settings.get("ai_ollama_url"):
+				_send_escalation_ack(source_doctype, conv)
+				return
 
 		if not should_attempt_auto_reply(conv, message_text):
 			# Covers both "feature off / already claimed" (no ack wanted)
