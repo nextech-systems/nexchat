@@ -261,14 +261,6 @@ def maybe_auto_reply(source_doctype, conversation_name, message_text, incoming_m
 				_send_escalation_ack(source_doctype, conv)
 				return
 
-		if not should_attempt_auto_reply(conv, message_text):
-			# Covers both "feature off / already claimed" (no ack wanted)
-			# and "matched an escalation keyword" (ack wanted) - only the
-			# latter is still AI-eligible at this point.
-			if _ai_eligible(conv):
-				_send_escalation_ack(source_doctype, conv)
-			return
-
 		knowledge_enabled = (
 			source_doctype == "Web Conversation" and incoming_message
 			and frappe.utils.cint(frappe.conf.get("nexchat_website_knowledge"))
@@ -278,11 +270,30 @@ def maybe_auto_reply(source_doctype, conversation_name, message_text, incoming_m
 		if knowledge_enabled:
 			from nexchat import website_knowledge
 
-			if website_knowledge.STOCK_REQUEST.search(text):
-				_send_escalation_ack(source_doctype, conv)
-				return
 			try:
 				history = website_knowledge.recent_messages(conversation_name, incoming_message)
+				stock_reply, stock_handover = website_knowledge.classic_stock_reply(text, history)
+			except Exception:
+				frappe.log_error(frappe.get_traceback(), "NexChat Website Knowledge")
+				knowledge_enabled = False
+			else:
+				if stock_reply:
+					_dispatch_send(source_doctype, conv, stock_reply, by_bot=True, is_acknowledgment=False)
+					return
+				if stock_handover or website_knowledge.STOCK_REQUEST.search(text):
+					_send_escalation_ack(source_doctype, conv)
+					return
+
+		if not should_attempt_auto_reply(conv, message_text):
+			# Covers both "feature off / already claimed" (no ack wanted)
+			# and "matched an escalation keyword" (ack wanted) - only the
+			# latter is still AI-eligible at this point.
+			if _ai_eligible(conv):
+				_send_escalation_ack(source_doctype, conv)
+			return
+
+		if knowledge_enabled:
+			try:
 				reply, catalog_miss = website_knowledge.catalog_reply(text, history)
 			except Exception:
 				frappe.log_error(frappe.get_traceback(), "NexChat Website Knowledge")

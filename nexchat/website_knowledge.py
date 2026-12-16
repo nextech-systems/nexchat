@@ -23,6 +23,19 @@ CLASSIC_ROOF_CONTEXT = re.compile(
     r"(?:(?:i am|i'm) )?match(?:ing)? (?:an? |my |the )?(?:existing |old )?(?:roof|tiles))$",
     re.IGNORECASE,
 )
+CLASSIC_STOCK_QUESTION = re.compile(
+    r"do you have (?:any )?(?P<shade>[a-z]+(?: [a-z]+){0,2}) in stock(?: today)?",
+    re.IGNORECASE,
+)
+CLASSIC_STOCK_DETAILS = "How many tiles do you need, and which branch works for you, Mandeville or Kingston?"
+CLASSIC_QUANTITY_QUESTION = "How many tiles do you need for"
+CLASSIC_BRANCH_QUESTION = "Which branch works for your"
+CLASSIC_STOCK_INPUT = re.compile(
+    r"(?:(?:i need |about |around )?(?P<quantity>[1-9]\d*(?:,\d{3})*)"
+    r"(?: (?:tiles|pieces|pcs))?)?(?:[, ]*(?:for |at |in )?"
+    r"(?P<branch>mandeville|kingston))?",
+    re.IGNORECASE,
+)
 CATALOG_REQUEST = re.compile(
     r"^(?:hi[,.! ]+|hello[,.! ]+)?"
     r"(?:(?:do you (?:sell|carry|offer)|can i buy)(?: +(.+))?|is (.+) a product you sell)$",
@@ -222,6 +235,41 @@ def catalog_reply(message, history):
     if candidates:
         return f"{CLARIFICATION} " + ", ".join(name for name, _ in candidates[:3]) + ".", False
     return None, True
+
+
+def classic_stock_reply(message, history):
+    """Propose catalog matches and collect details for staff to check stock."""
+    previous = (history[-1].message or "") if history and history[-1].is_bot_reply else ""
+    text = " ".join(message.split()).strip(" .?!")
+    if previous in (CLASSIC_TILE_REPLY, CLASSIC_COLOUR_QUESTION):
+        question = CLASSIC_STOCK_QUESTION.fullmatch(text)
+        if not question:
+            return None, False
+        shade = question.group("shade").lower()
+        shade = {"greys": "grey", "gray": "grey", "grays": "grey"}.get(shade, shade)
+        matches = _catalog_matches(_tokens(f"classic tile {shade}"))
+        names = [name.title() if name.isupper() else name for name, _ in matches[:3]]
+        if not names:
+            return None, False
+        return (
+            f"Our Classic tile catalogue includes {', '.join(names)}. {CLASSIC_STOCK_DETAILS}",
+            False,
+        )
+
+    asking_quantity = previous.startswith(CLASSIC_QUANTITY_QUESTION)
+    asking_branch = previous.startswith(CLASSIC_BRANCH_QUESTION)
+    if not (previous.endswith(CLASSIC_STOCK_DETAILS) or asking_quantity or asking_branch):
+        return None, False
+    details = CLASSIC_STOCK_INPUT.fullmatch(text)
+    if not details or not (details.group("quantity") or details.group("branch")):
+        return None, False
+    quantity = details.group("quantity")
+    branch = details.group("branch")
+    if (quantity or asking_branch) and (branch or asking_quantity):
+        return None, True
+    if branch:
+        return f"{CLASSIC_QUANTITY_QUESTION} {branch.title()}?", False
+    return f"{CLASSIC_BRANCH_QUESTION} {quantity} tiles, Mandeville or Kingston?", False
 
 
 def record_miss(conversation, incoming_message, reason):
