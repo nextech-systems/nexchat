@@ -216,6 +216,7 @@ def send_from_widget(visitor_id, message, page_url=None):
 		source_doctype=DOCTYPE,
 		conversation_name=conv.name,
 		message_text=message,
+		incoming_message=msg.name,
 		queue="long",
 		enqueue_after_commit=True,
 	)
