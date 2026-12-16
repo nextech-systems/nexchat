@@ -49,6 +49,23 @@ STOCK_REQUEST = re.compile(
 STOP_WORDS = {
     "a", "an", "any", "by", "for", "i", "me", "of", "please", "some", "the", "you"
 }
+UNIT_NAMES = {
+    '"': "inch", "″": "inch", "”": "inch", "''": "inch", "′′": "inch", "’’": "inch",
+    "inch": "inch", "inches": "inch", "in": "inch",
+    "'": "foot", "′": "foot", "’": "foot", "ft": "foot", "foot": "foot", "feet": "foot",
+    "m": "metre", "metre": "metre", "metres": "metre", "meter": "metre", "meters": "metre",
+}
+MEASUREMENTS = re.compile(
+    r"(?<![\w./])(?P<amount>\d+(?:[ -]\d+/\d+|[./]\d+)?)\s*"
+    r"(?P<unit>[\"″”]|['′’]{1,2}|"
+    r"(?:inches|inch|in|feet|foot|ft|metres?|meters?|m)(?=$|[^a-z0-9]|x\s*\d))"
+)
+NUMBER_PART = re.compile(r"(?<!\w)\d+(?:[ -]\d+/\d+|[./]\d+)(?!\w)")
+CATALOG_WORDS = {
+    "alu": "aluminium", "alum": "aluminium", "aluminum": "aluminium",
+    "gray": "grey", "grays": "grey", "greys": "grey",
+    "rivets": "rivet", "screws": "screw", "straps": "strap",
+}
 GENERAL_CATALOG_QUESTIONS = {
     "anything", "ceiling supplies", "general hardware", "hardware", "materials",
     "products", "roofing", "roofing materials", "roofing products", "welding rods",
@@ -100,9 +117,21 @@ def recent_messages(conversation, incoming_message):
     return list(reversed(rows))
 
 
+def _number_token(amount):
+    return amount.replace(" ", "plus").replace("-", "plus").replace("/", "over").replace(".", "point")
+
+
+def _measurement_tokens(match):
+    amount = _number_token(match.group("amount"))
+    unit = UNIT_NAMES[match.group("unit")]
+    return f" {amount} {amount}u{unit} "
+
+
 def _tokens(value):
+    text = MEASUREMENTS.sub(_measurement_tokens, unescape(value).casefold())
+    text = NUMBER_PART.sub(lambda match: _number_token(match.group()), text)
     return tuple(dict.fromkeys(
-        word for word in re.findall(r"[^\W_]+", value.casefold())
+        CATALOG_WORDS.get(word, word) for word in re.findall(r"[^\W_]+", text)
         if word not in STOP_WORDS
     ))
 
@@ -112,7 +141,7 @@ def _similarity(left, right):
     if left == right:
         return 1.0
     if (min(len(left), len(right)) < 4 or abs(len(left) - len(right)) > 2
-            or left[:2] != right[:2] or left.isdecimal() or right.isdecimal()):
+            or left[:2] != right[:2] or re.search(r"\d", left + right)):
         return 0.0
     return SequenceMatcher(None, left, right).ratio()
 
