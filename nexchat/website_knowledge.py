@@ -14,6 +14,17 @@ from frappe.utils import strip_html
 REVIEW_DOCTYPE = "NexChat Knowledge Review"
 CLARIFICATION = "Which product did you mean?"
 CLASSIC_COLOUR_QUESTION = "What colour are you looking for?"
+CLASSIC_COLOUR_MATCHES = "I found these Classic tile options in our catalogue:"
+CLASSIC_COLOUR_NOT_FOUND = "I couldn’t find a Classic tile in that colour in our catalogue."
+CLASSIC_COLOUR_PREFIX = re.compile(
+    r"^(?:i (?:want|need|prefer|would like|would love)|i'd (?:like|prefer|love)|"
+    r"(?:the )?colou?r is|can i (?:get|have))\s+",
+    re.IGNORECASE,
+)
+CLASSIC_COLOUR_FILLER = {
+    "something", "anything", "one", "ones", "in", "colour", "color", "coloured", "colored",
+    "classic", "tile", "tiles",
+}
 CLASSIC_TILE_REPLY = (
     f"Yes, we sell Classic metal roofing tiles. {CLASSIC_COLOUR_QUESTION} "
     "Are you matching an existing roof?"
@@ -225,20 +236,24 @@ def catalog_reply(message, history):
     text = " ".join(message.split()).strip(" .?!")
     match = CATALOG_REQUEST.fullmatch(text)
     previous_reply = (history[-1].message or "") if history and history[-1].is_bot_reply else ""
+    choosing_classic_colour = previous_reply in (CLASSIC_TILE_REPLY, CLASSIC_COLOUR_QUESTION) or (
+        previous_reply.startswith((CLASSIC_COLOUR_MATCHES, CLASSIC_COLOUR_NOT_FOUND))
+    )
+    colour_terms = ()
     if match:
         product = match.group(1) or match.group(2) or ""
-    elif previous_reply in (CLASSIC_TILE_REPLY, CLASSIC_COLOUR_QUESTION):
+    elif choosing_classic_colour:
         roof_context = re.sub(r"^(?:yes|no),\s*", "", text, flags=re.I)
         if CLASSIC_ROOF_CONTEXT.fullmatch(roof_context):
             return CLASSIC_COLOUR_QUESTION, False
-        if re.match(r"^(?:what|where|when|why|how|can|could|do|does|is|are)\b", text, re.I):
+        text = text.replace("’", "'")
+        colour = CLASSIC_COLOUR_PREFIX.sub("", text).split(",", 1)[0]
+        if re.match(r"^(?:what|where|when|why|how|can|could|do|does|is|are)\b", colour, re.I):
             return None, False
-        colour = re.sub(r"^(?:i (?:want|need|prefer|would like)|(?:the )?colou?r is) ", "", text, flags=re.I)
-        colour = colour.split(",", 1)[0]
-        terms = _tokens(colour)
-        if not 1 <= len(terms) <= 4 or any(term.isdecimal() for term in terms):
+        colour_terms = tuple(word for word in _tokens(colour) if word not in CLASSIC_COLOUR_FILLER)
+        if not 1 <= len(colour_terms) <= 4 or any(term.isdecimal() for term in colour_terms):
             return None, False
-        product = f"classic tile {colour}"
+        product = "classic tile " + " ".join(colour_terms)
     elif previous_reply.startswith(CLARIFICATION):
         if re.match(r"^(?:what|where|when|why|how|can|could|do|does|is|are)\b", text, re.I):
             return None, False
@@ -267,6 +282,11 @@ def catalog_reply(message, history):
             return CLASSIC_TILE_REPLY, False
 
     candidates = _catalog_matches(query)
+    if colour_terms and not candidates:
+        return f"{CLASSIC_COLOUR_NOT_FOUND} Would you like to try another shade?", False
+    if colour_terms and len(candidates) > 1:
+        names = [name.title() if name.isupper() else name for name, _ in candidates[:3]]
+        return f"{CLASSIC_COLOUR_MATCHES} {', '.join(names)}. Which shade would you like?", False
     if len(candidates) == 1:
         name, description_only = candidates[0]
         if description_only:
