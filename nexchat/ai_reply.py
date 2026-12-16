@@ -301,7 +301,7 @@ def maybe_auto_reply(source_doctype, conversation_name, message_text, incoming_m
 					try:
 						website_knowledge.record_miss(
 							conversation_name, incoming_message,
-							"No approved product match" if catalog_miss else "No AI answer",
+							"No catalog match" if catalog_miss else "No AI answer",
 						)
 					except Exception:
 						frappe.log_error(frappe.get_traceback(), "NexChat Knowledge Review")

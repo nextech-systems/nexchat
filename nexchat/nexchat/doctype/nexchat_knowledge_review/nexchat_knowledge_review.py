@@ -14,9 +14,7 @@ class NexChatKnowledgeReview(Document):
             frappe.throw(_("Set both Approved Item and Approved Product Alias."))
         item = frappe.db.get_value(
             "Item", self.approved_item,
-            ["disabled", "is_sales_item", "custom_nexchat_public_product_name"], as_dict=True,
+            ["disabled", "is_sales_item", "item_name"], as_dict=True,
         )
-        if not item or item.disabled or not item.is_sales_item or not (
-            item.custom_nexchat_public_product_name or ""
-        ).strip():
-            frappe.throw(_("Choose an enabled sales item with a NexChat Public Product Name."))
+        if not item or item.disabled or not item.is_sales_item or not (item.item_name or "").strip():
+            frappe.throw(_("Choose an enabled sales item with an Item Name."))
